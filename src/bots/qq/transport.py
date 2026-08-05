@@ -14,6 +14,11 @@ import aiohttp
 
 from src.bots.qq.config import QQBotConfig
 
+# NapCat 重连退避：从 reconnect_delay_sec（默认 5s）递增 ×2，封顶 60s，连上后复位。
+# 避免连不上时每 5 秒刷屏。
+_RECONNECT_BACKOFF_FACTOR = 2
+_RECONNECT_MAX_SEC = 60
+
 
 class NapCatTransport:
     def __init__(self, config: QQBotConfig, on_payload: Callable[[dict[str, Any]], Awaitable[None]]) -> None:
@@ -29,6 +34,7 @@ class NapCatTransport:
     async def run(self) -> None:
         self._stop = False
         headers = {"Authorization": f"Bearer {self.config.napcat_token}"} if self.config.napcat_token else {}
+        backoff = max(1.0, float(self.config.reconnect_delay_sec or 1))
         while not self._stop:
             try:
                 timeout = aiohttp.ClientTimeout(total=None, connect=10)
@@ -38,6 +44,7 @@ class NapCatTransport:
                         heartbeat=self.config.heartbeat_sec or None,
                     ) as websocket:
                         self._ws = websocket
+                        backoff = max(1.0, float(self.config.reconnect_delay_sec or 1))
                         self.logger.info("NapCat 已连接: %s", self.config.ws_url)
                         async for message in websocket:
                             if message.type == aiohttp.WSMsgType.TEXT:
@@ -47,12 +54,13 @@ class NapCatTransport:
             except asyncio.CancelledError:
                 raise
             except Exception:
-                self.logger.exception("NapCat 连接中断")
+                self.logger.warning("NapCat 连接失败，%.0f 秒后重试: %s", backoff, self.config.ws_url)
             finally:
                 self._ws = None
                 self._fail_pending("NapCat 连接已断开")
             if not self._stop:
-                await asyncio.sleep(self.config.reconnect_delay_sec)
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * _RECONNECT_BACKOFF_FACTOR, _RECONNECT_MAX_SEC)
 
     async def stop(self) -> None:
         self._stop = True
