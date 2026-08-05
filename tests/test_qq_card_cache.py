@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 import time
 
-from src.bots.qq.card_renderer import cleanup_card_cache
+from src.bots.bridge_core.card_renderer import cleanup_card_cache
 
 
 def test_cleanup_card_cache_deletes_old_and_excess_files(tmp_path):

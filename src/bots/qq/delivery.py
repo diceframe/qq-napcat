@@ -6,7 +6,7 @@ import asyncio
 import random
 from typing import Any
 
-from src.bots.qq.card_renderer import BRAND_FOOTER, cleanup_card_cache, render_card_png
+from src.bots.bridge_core.card_renderer import BRAND_FOOTER, cleanup_card_cache, render_card_png
 
 
 class QQDeliveryMixin:

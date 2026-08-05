@@ -59,7 +59,7 @@ from src.bots.bridge_core.presenters import (
     unclaimed_player_text,
 )
 from src.bots.bridge_core.store import JsonBridgeStore
-from src.bots.qq.card_renderer import render_card_png
+from src.bots.bridge_core.card_renderer import render_card_png
 from src.bots.qq.character_flow import QQCharacterFlowMixin
 from src.bots.qq.config import QQBotConfig
 from src.bots.qq.delivery import QQDeliveryMixin
@@ -522,6 +522,7 @@ class QQTRPGAdapter(QQDeliveryMixin, QQWebSyncMixin, QQCharacterFlowMixin, QQGam
                         "GM: @me advance",
                         "Step away: @me away; return: @me back",
                         "Status: @me status",
+                        "Spend points: @me attributes; then @me add Attribute Amount",
                     ],
                     fallback=self._bound_help_text(group, language=language),
                 )
@@ -542,6 +543,7 @@ class QQTRPGAdapter(QQDeliveryMixin, QQWebSyncMixin, QQCharacterFlowMixin, QQGam
                     "GM 推进：@我 推进 / @我 下一轮",
                     "临时离开：@我 暂离；回来：@我 回来",
                     "随时查看：@我 状态",
+                    "加点：@我 加点 查看；@我 加 属性名 数值 消耗点数",
                 ],
                 fallback=self._bound_help_text(group),
             )

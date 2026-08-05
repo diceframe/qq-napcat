@@ -2,7 +2,7 @@
 
 中文 | [English](README_EN.md)
 
-这是 DiceFrame 的 QQ / NapCat 群聊适配器插件，通过 NapCat WebSocket 服务器把群聊连接到 DiceFrame。独立于主程序发布，可从插件商店安装；运行代码（`src/bots/qq/`）随本仓库提供，依赖 DiceFrame 主程序的 Bot Bridge 核心（`bridge_core`）。
+这是 DiceFrame 的 QQ / NapCat 群聊适配器插件，通过 NapCat WebSocket 服务器把群聊连接到 DiceFrame。独立于主程序发布，可从插件商店安装；运行代码（`src/bots/qq/`）随本仓库提供，依赖 DiceFrame 主程序的 Bot Bridge 核心（`bridge_core`）。本版本起卡片渲染复用主程序 `bridge_core` 渲染器，需搭配含该渲染器的 DiceFrame 主程序（v1.9.6 及以上）。
 
 1. 在 NapCat 进入“网络设置 → 网络配置 → WebSocket 服务器”，启用服务并记下端口和 access_token。
 2. 在 DiceFrame 设置的插件页填写连接配置并启用。

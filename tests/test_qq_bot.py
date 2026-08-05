@@ -7,7 +7,7 @@ import pytest
 
 from src.bots.bridge_core.errors import DiceFrameHTTPError
 from src.bots.qq.adapter import QQTRPGAdapter
-from src.bots.qq.card_renderer import BRAND_FOOTER
+from src.bots.bridge_core.card_renderer import BRAND_FOOTER
 from src.bots.qq.main import _watch_parent_process
 from src.bots.qq.store import QQSessionStore
 

@@ -1,7 +1,7 @@
 from PIL import Image, ImageDraw
 
-from src.bots.qq import card_renderer
-from src.bots.qq.card_renderer import _fit_by_pixel, _load_font, _text_width, _wrap_by_pixel
+from src.bots.bridge_core import card_renderer
+from src.bots.bridge_core.card_renderer import _fit_by_pixel, _load_font, _text_width, _wrap_by_pixel
 
 
 def test_wrapping_accounts_for_first_line_indent():
