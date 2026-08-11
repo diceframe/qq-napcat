@@ -42,12 +42,19 @@ class FakeAPI:
 
     async def action(self, game_key, actor, text, *, confirm=False, source=""):
         self.actions.append((game_key, actor, text, confirm))
-        if not confirm and "攻击" in text:
-            return {"phase": "dice", "message": "需要掷骰"}
         return {
             "phase": "done",
             "narration": "行动已公开，等待队友行动",
-            "roll": {"dice_system": "d20", "value": 16} if confirm else None,
+            "check_results": [{
+                "actor_name": "主持人",
+                "label": "力量检定",
+                "dice": "d20",
+                "roll": 16,
+                "modifier": 2,
+                "total": 18,
+                "dc": 12,
+                "verdict": "成功",
+            }] if "攻击" in text else [],
         }
 
     async def characters(self, game_key, actor):
@@ -296,7 +303,7 @@ def private_message_from_group(message_id, user_id, text, *, group_id="100", sel
 
 
 @pytest.mark.asyncio
-async def test_bind_action_and_server_roll_flow(tmp_path):
+async def test_bind_action_and_automatic_server_check_flow(tmp_path):
     store = QQSessionStore(tmp_path / "sessions.json")
     api = FakeAPI()
     sender = FakeSender()
@@ -304,14 +311,12 @@ async def test_bind_action_and_server_roll_flow(tmp_path):
 
     await adapter.handle_payload(group_message("m1", "42", "绑定 web|game|bot bind-ok"))
     await adapter.handle_payload(group_message("m2", "42", "我攻击守卫"))
-    await adapter.handle_payload(group_message("m3", "42", "掷骰"))
 
     assert store.group("100")["game_key"] == "web|game|bot"
     assert api.actions == [
         ("web|game|bot", "gm-1", "我攻击守卫", False),
-        ("web|game|bot", "gm-1", "我攻击守卫", True),
     ]
-    assert "D20 = 16" in sender.messages[-1][1]
+    assert "d20=16(+2)=18 vs DC 12" in sender.messages[-1][1]
 
 
 @pytest.mark.asyncio
@@ -612,7 +617,7 @@ async def test_unclaimed_player_can_request_invite_link(tmp_path):
     assert "@我 前情" in tutorial_text
     assert "@我 新建角色" in tutorial_text
     assert "车卡" in tutorial_text
-    assert "@我 掷骰" in tutorial_text
+    assert "检定由系统自动判断并掷骰" in tutorial_text
 
 
 @pytest.mark.asyncio
