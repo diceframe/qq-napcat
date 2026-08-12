@@ -18,7 +18,7 @@ def _core_root() -> Path:
         if candidate and (candidate / "src" / "bots" / "bridge_core").is_dir():
             return candidate.resolve()
     raise RuntimeError(
-        "DiceFrame bridge_core was not found. Set DICEFRAME_CORE_ROOT to a DiceFrame v1.9.6+ checkout."
+        "DiceFrame bridge_core was not found. Set DICEFRAME_CORE_ROOT to a DiceFrame v2.0.0+ checkout."
     )
 
 

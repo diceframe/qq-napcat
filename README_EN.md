@@ -2,11 +2,11 @@
 
 [中文](README_CN.md) | English
 
-This is the QQ/NapCat chat adapter plugin for DiceFrame, connecting group chats to DiceFrame through a NapCat WebSocket server. Published independently and installable from the plugin store; its runtime code (`src/bots/qq/`) ships with this repository and depends on DiceFrame's Bot Bridge core (`bridge_core`). Starting with this version, card rendering reuses the main program's `bridge_core` renderer, so it requires a DiceFrame main program that includes that renderer (v1.9.6 or later).
+This is the QQ/NapCat chat adapter plugin for DiceFrame, connecting group chats to DiceFrame through a NapCat WebSocket server. Published independently and installable from the plugin store; its runtime code (`src/bots/qq/`) ships with this repository and depends on DiceFrame's Bot Bridge core (`bridge_core`). Starting with this version, card rendering reuses the main program's `bridge_core` renderer, so it requires a DiceFrame main program that includes that renderer (v2.0.0 or later).
 
 ## Development tests
 
-The tests use the shared `bridge_core` from a DiceFrame v1.9.6+ source checkout. Put the main repository in a sibling `trpg/` directory, then run:
+The tests use the shared `bridge_core` from a DiceFrame v2.0.0+ source checkout. Put the main repository in a sibling `trpg/` directory, then run:
 
 ```bash
 python -m pip install -r ../trpg/requirements.txt -r requirements-test.txt
@@ -15,7 +15,7 @@ python -m pytest -q
 
 Alternatively, keep the core repository elsewhere and set `DICEFRAME_CORE_ROOT` to that directory; install dependencies from the `requirements.txt` in that checkout.
 
-CI checks out the minimum supported v1.9.6 core and runs the same suite.
+CI checks out the minimum supported v2.0.0 core and runs the same suite.
 
 1. In NapCat, open Network Settings → Network Configuration → WebSocket Server, enable it, and note the port and access token.
 2. Enter those connection values on the DiceFrame plugin settings page and enable the plugin.
