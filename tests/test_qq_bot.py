@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from types import SimpleNamespace
 
@@ -1769,11 +1770,77 @@ async def test_parent_watch_stops_transport_when_parent_process_is_gone(monkeypa
             self.stopped = True
 
     transport = FakeTransport()
-    monkeypatch.setattr("src.bots.qq.main._pid_is_alive", lambda pid: False)
+    monkeypatch.setattr("src.bots.qq.main._pid_exists", lambda pid: False)
 
     await _watch_parent_process(123456, transport, interval_sec=0)
 
     assert transport.stopped is True
+
+
+@pytest.mark.asyncio
+async def test_parent_watch_exits_when_host_generation_changed(tmp_path, monkeypatch):
+    """宿主世代变化（主程序被重启，PID 复用/execv 保 PID 时纯 PID 检测失效）→ 插件退出。"""
+    class FakeTransport:
+        def __init__(self):
+            self.stopped = False
+
+        async def stop(self):
+            self.stopped = True
+
+    transport = FakeTransport()
+    gen_file = tmp_path / ".host-generation"
+    gen_file.write_text("gen-a\n", encoding="ascii")
+    # 父进程"存活"（纯 PID 检测不会触发退出），只有世代变化才应退出
+    monkeypatch.setattr("src.bots.qq.main._pid_exists", lambda pid: True)
+
+    await _watch_parent_process(123456, transport, interval_sec=0,
+                                generation_file=gen_file, initial_generation="gen-b")
+
+    assert transport.stopped is True
+
+
+@pytest.mark.asyncio
+async def test_parent_watch_exits_when_generation_file_missing(tmp_path, monkeypatch):
+    """世代文件缺失（宿主 cleanup 删除/旧文件丢失）也视为宿主换代。"""
+    class FakeTransport:
+        def __init__(self):
+            self.stopped = False
+
+        async def stop(self):
+            self.stopped = True
+
+    transport = FakeTransport()
+    monkeypatch.setattr("src.bots.qq.main._pid_exists", lambda pid: True)
+
+    await _watch_parent_process(123456, transport, interval_sec=0,
+                                generation_file=tmp_path / ".host-generation",
+                                initial_generation="gen-a")
+
+    assert transport.stopped is True
+
+
+@pytest.mark.asyncio
+async def test_parent_watch_keeps_running_when_generation_matches(tmp_path, monkeypatch):
+    """世代一致时不应退出（主程序正常存活）。"""
+    class FakeTransport:
+        def __init__(self):
+            self.stopped = False
+
+        async def stop(self):
+            self.stopped = True
+
+    transport = FakeTransport()
+    gen_file = tmp_path / ".host-generation"
+    gen_file.write_text("gen-a\n", encoding="ascii")
+    monkeypatch.setattr("src.bots.qq.main._pid_exists", lambda pid: True)
+
+    with pytest.raises(asyncio.TimeoutError):
+        await asyncio.wait_for(
+            _watch_parent_process(123456, transport, interval_sec=0.01,
+                                  generation_file=gen_file, initial_generation="gen-a"),
+            timeout=0.05,
+        )
+    assert transport.stopped is False
 
 
 @pytest.mark.asyncio
@@ -1972,3 +2039,101 @@ def test_pid_exists_treats_unrelated_process_as_alive(monkeypatch):
 
     # 非法 PID
     assert main_module._pid_exists(0) is False
+
+
+def test_linux_proc_ppid_parses_stat_field4(monkeypatch):
+    """/proc/<pid>/stat 第 4 字段（comm 括号后的第 2 个字段）是父进程 PID。"""
+    import src.bots.qq.main as main_module
+    from pathlib import Path
+
+    monkeypatch.setattr(Path, "read_text", lambda self, *a, **kw: "12345 (python) S 777 234 0 0 0")
+    assert main_module._linux_proc_ppid(12345) == 777
+
+    # comm 含空格也能解析（rfind(')')）
+    monkeypatch.setattr(Path, "read_text", lambda self, *a, **kw: "42 (my app) R 888 1 0 0 0")
+    assert main_module._linux_proc_ppid(42) == 888
+
+    # 进程不存在：返回 None（不接管）
+    monkeypatch.setattr(Path, "read_text", lambda self, *a, **kw: (_ for _ in ()).throw(FileNotFoundError()))
+    assert main_module._linux_proc_ppid(42) is None
+
+    # /proc 不可读：返回 None（不接管）
+    def deny_read(self, *a, **kw):
+        raise PermissionError()
+
+    monkeypatch.setattr(Path, "read_text", deny_read)
+    assert main_module._linux_proc_ppid(42) is None
+
+
+def test_single_instance_lock_releases_stale_lock(tmp_path):
+    """锁内进程已死（僵尸/退出）：清理陈旧锁并取得锁。"""
+    import src.bots.qq.main as main_module
+
+    lock = tmp_path / "qq-napcat.lock"
+    lock.write_text("100", encoding="ascii")
+
+    with main_module._single_instance_lock(lock, parent_pid=123):
+        assert lock.read_text(encoding="ascii").strip() == str(main_module.os.getpid())
+    assert lock.exists() is False
+
+
+def test_single_instance_lock_rejects_second_instance_same_host(tmp_path, monkeypatch):
+    """锁内进程是同一宿主 spawn 的合法实例：拒绝第二个实例。"""
+    import src.bots.qq.main as main_module
+
+    lock = tmp_path / "qq-napcat.lock"
+    lock.write_text("100", encoding="ascii")
+    monkeypatch.setattr(main_module.os, "name", "posix")
+    monkeypatch.setattr(main_module, "_pid_is_alive", lambda pid: True)
+    monkeypatch.setattr(main_module, "_linux_proc_ppid", lambda pid: main_module.os.getppid())
+
+    with pytest.raises(RuntimeError, match="已在运行"):
+        with main_module._single_instance_lock(lock, parent_pid=123):
+            pass
+    # 合法实例的锁不被误删
+    assert lock.read_text(encoding="ascii") == "100"
+
+
+def test_single_instance_lock_rejects_second_instance_manual_run(tmp_path, monkeypatch):
+    """parent_pid<=0（手动运行，无宿主上下文）：不接管，按原逻辑拒绝。"""
+    import src.bots.qq.main as main_module
+
+    lock = tmp_path / "qq-napcat.lock"
+    lock.write_text("100", encoding="ascii")
+    monkeypatch.setattr(main_module.os, "name", "posix")
+    monkeypatch.setattr(main_module, "_pid_is_alive", lambda pid: True)
+
+    with pytest.raises(RuntimeError, match="已在运行"):
+        with main_module._single_instance_lock(lock, parent_pid=0):
+            pass
+    assert lock.read_text(encoding="ascii") == "100"
+
+
+def test_single_instance_lock_takes_over_orphan_holder(tmp_path, monkeypatch):
+    """属主是上一宿主换代后的孤儿（实际父进程既不是我的父、也非 init）：接管并重建锁。"""
+    import src.bots.qq.main as main_module
+
+    lock = tmp_path / "qq-napcat.lock"
+    lock.write_text("100", encoding="ascii")
+    monkeypatch.setattr(main_module.os, "name", "posix")
+    monkeypatch.setattr(main_module, "_pid_is_alive", lambda pid: True)
+    monkeypatch.setattr(main_module, "_linux_proc_ppid", lambda pid: 999)  # 孤儿（父进程已换代）
+    monkeypatch.setattr(main_module, "_terminate_orphan", lambda pid: True)  # 杀进程成功
+
+    with main_module._single_instance_lock(lock, parent_pid=123):
+        assert lock.read_text(encoding="ascii").strip() == str(main_module.os.getpid())
+        assert lock.with_name(lock.name + ".ppid").read_text(encoding="ascii") == "123"
+    assert lock.exists() is False
+    assert lock.with_name(lock.name + ".ppid").exists() is False
+
+
+def test_single_instance_lock_records_ppid_sidecar(tmp_path):
+    """获取锁后写父进程 pid 到 sidecar；释放时清理。"""
+    import src.bots.qq.main as main_module
+
+    lock = tmp_path / "qq-napcat.lock"
+    with main_module._single_instance_lock(lock, parent_pid=123):
+        assert lock.read_text(encoding="ascii").strip() == str(main_module.os.getpid())
+        assert lock.with_name(lock.name + ".ppid").read_text(encoding="ascii") == "123"
+    assert lock.exists() is False
+    assert lock.with_name(lock.name + ".ppid").exists() is False
