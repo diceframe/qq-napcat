@@ -232,7 +232,6 @@ def qq_config(**overrides):
     data = {
         "blocked_users": (),
         "block_official_bots": False,
-        "chat_filter_enabled": False,
         "group_list": (),
         "group_list_mode": "whitelist",
         "private_list": (),
@@ -471,7 +470,8 @@ async def test_message_id_dedup_survives_reload(tmp_path):
 async def test_semantic_command_dedup_blocks_replayed_bind_with_new_message_id(tmp_path):
     config = SimpleNamespace(
         blocked_users=(), block_official_bots=False,
-        chat_filter_enabled=False, command_dedup_window_sec=6,
+        group_list=(), group_list_mode="whitelist",
+        command_dedup_window_sec=6,
         reply_delay_min_sec=0, reply_delay_max_sec=0,
     )
     store = QQSessionStore(tmp_path / "sessions.json")
@@ -1076,9 +1076,10 @@ async def test_ai_character_wizard_private_failure_keeps_web_link_fallback(tmp_p
 
 @pytest.mark.asyncio
 async def test_group_whitelist_and_global_block_are_enforced(tmp_path):
+    # 填了群聊名单即生效，无需额外开关（chat_filter_enabled 已移除）。
     config = SimpleNamespace(
         blocked_users=("66",), block_official_bots=False,
-        chat_filter_enabled=True, group_list=("100",),
+        group_list=("100",),
         group_list_mode="whitelist", show_dropped_logs=False,
     )
     sender = FakeSender()
@@ -1091,6 +1092,40 @@ async def test_group_whitelist_and_global_block_are_enforced(tmp_path):
 
     assert len(sender.messages) == 1
     assert "尚未绑定游戏" in sender.messages[0][1]
+
+
+@pytest.mark.asyncio
+async def test_group_blacklist_is_enforced_without_extra_switch(tmp_path):
+    # 黑名单模式同样“填了名单即生效”：名单内群被屏蔽，名单外放行。
+    config = SimpleNamespace(
+        blocked_users=(), block_official_bots=False,
+        group_list=("200",),
+        group_list_mode="blacklist", show_dropped_logs=False,
+    )
+    sender = FakeSender()
+    adapter = QQTRPGAdapter(FakeAPI(), QQSessionStore(tmp_path / "sessions.json"), sender, config)
+
+    await adapter.handle_payload(group_message("m1", "42", "帮助", group_id="200"))
+    await adapter.handle_payload(group_message("m2", "42", "帮助", group_id="300"))
+
+    assert len(sender.messages) == 1
+    assert "尚未绑定游戏" in sender.messages[0][1]
+
+
+@pytest.mark.asyncio
+async def test_empty_group_list_allows_all_groups(tmp_path):
+    # 名单为空时不设限（白名单空 = 全部放行），任何群都可触发。
+    config = SimpleNamespace(
+        blocked_users=(), block_official_bots=False,
+        group_list=(), group_list_mode="whitelist", show_dropped_logs=False,
+    )
+    sender = FakeSender()
+    adapter = QQTRPGAdapter(FakeAPI(), QQSessionStore(tmp_path / "sessions.json"), sender, config)
+
+    await adapter.handle_payload(group_message("m1", "42", "帮助", group_id="200"))
+    await adapter.handle_payload(group_message("m2", "42", "帮助", group_id="300"))
+
+    assert len(sender.messages) == 2
 
 
 @pytest.mark.asyncio

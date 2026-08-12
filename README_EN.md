@@ -58,6 +58,16 @@ Away characters remain with the party but do not count toward pending actions. A
 
 Only the bound GM may force progression by default. Add assistant GMs or trusted player account IDs under the plugin's authorized progression accounts, one ID per line. NapCat normally uses QQ numbers.
 
+Chat-scope filtering:
+
+- The group list and private-chat list restrict where the Bot replies. Each list has a whitelist / blacklist mode, and **filling in the list takes effect immediately** — no extra toggle:
+  - Whitelist: reply only in listed groups / private chats.
+  - Blacklist: do not reply in listed groups / private chats; allow everything else.
+  - An empty list means no restriction: an empty whitelist allows everyone, an empty blacklist blocks nothing.
+- Blocked users are silenced in both group and private chats.
+- Official QQ bots are blocked by default.
+- Enter one group / QQ number per line; group numbers are normalized to strings automatically.
+
 Image-card cache:
 
 - Help, status, and character-guide images are temporarily stored under `data/bot/cards`.

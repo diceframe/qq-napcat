@@ -26,7 +26,6 @@ class QQBotConfig:
     link_reminder_enabled: bool
     ai_character_creation_enabled: bool
     connection_id: str
-    chat_filter_enabled: bool
     show_dropped_logs: bool
     group_list_mode: str
     group_list: tuple[str, ...]
@@ -64,7 +63,6 @@ class QQBotConfig:
             link_reminder_enabled=_env_bool("NAPCAT_LINK_REMINDER_ENABLED", True),
             ai_character_creation_enabled=_env_bool("NAPCAT_AI_CHARACTER_CREATION_ENABLED", True),
             connection_id=os.getenv("NAPCAT_CONNECTION_ID", "").strip(),
-            chat_filter_enabled=_env_bool("NAPCAT_CHAT_FILTER_ENABLED", False),
             show_dropped_logs=_env_bool("NAPCAT_SHOW_DROPPED_LOGS", False),
             group_list_mode=_list_mode(os.getenv("NAPCAT_GROUP_LIST_MODE", "whitelist")),
             group_list=_env_list("NAPCAT_GROUP_LIST"),
