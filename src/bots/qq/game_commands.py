@@ -438,20 +438,51 @@ class QQGameCommandsMixin:
         payments = await self._pending_payments(game_key, actor)
         if not payments:
             return "You have no pending payment requests." if english else "当前没有待你确认的支付请求。"
-        index = self._payment_index(text)
-        if index < 1 or index > len(payments):
-            return f"There is no pending payment #{index}; send “pay” to view the list." if english else f"没有第 {index} 笔待支付；发送“支付”查看列表。"
-        payment = payments[index - 1]
+        reference = self._payment_index(text)
+        payment = next((item for item in payments if int(item.get("sequence", 0) or 0) == reference), None)
+        # Old servers do not expose sequence; retain one-based list fallback.
+        if payment is None and 1 <= reference <= len(payments):
+            payment = payments[reference - 1]
+        if payment is None:
+            return f"There is no pending payment #{reference}; send “pay” to view the list." if english else f"没有编号 #{reference} 的待支付；发送“支付”查看列表。"
         result = await self.api.resolve_payment(game_key, actor, str(payment.get("id") or ""), accepted)
         if result.get("ok") is False:
+            if result.get("code") == "ECONOMY_DECISION_PENDING":
+                return "An economy proposal is waiting for the GM or another contributor." if english else "当前正在等待 GM 或其他参与者处理经济提案。"
             return str(result.get("error") or ("Payment failed" if english else "支付处理失败"))
         amount = int(payment.get("amount", 0) or 0)
-        return f"Payment of {amount} gold {'confirmed' if accepted else 'rejected'}." if english else f"已{'确认' if accepted else '拒绝'}支付 {amount} 金币。"
+        if accepted and result.get("committed") is False:
+            return "Approval recorded; waiting for the other contributors." if english else "已记录你的确认，等待其他参与者。"
+        kind = str(payment.get("kind") or "")
+        label = "Reward" if kind == "reward" else "Payment"
+        label_cn = "奖励" if kind == "reward" else "支付"
+        return f"{label} of {amount} gold {'confirmed' if accepted else 'rejected'}." if english else f"已{'确认' if accepted else '拒绝'}{label_cn} {amount} 金币。"
 
     async def _pending_payments(self, game_key: str, actor: str) -> list[dict[str, Any]]:
         detail = await self.api.game_detail(game_key, actor)
-        payments = detail.get("pending_payments") if isinstance(detail.get("pending_payments"), list) else []
+        canonical = detail.get("economy_proposals")
+        legacy = detail.get("pending_payments")
+        if isinstance(canonical, list) and canonical:
+            payments = canonical
+        elif isinstance(legacy, list):
+            payments = legacy
+        elif isinstance(canonical, list):
+            payments = canonical
+        else:
+            payments = []
+        gm_uid = str(detail.get("gm_uid") or "")
         return [
             item for item in payments
-            if isinstance(item, dict) and str(item.get("uid") or "") == actor and item.get("status") == "pending"
+            if isinstance(item, dict)
+            and item.get("status", "pending") == "pending"
+            and (
+                actor == gm_uid
+                or str(item.get("payer_uid") or item.get("uid") or "") == actor
+                or str(item.get("recipient_uid") or "") == actor
+                or actor in {
+                    str(contributor.get("uid") or "")
+                    for contributor in (item.get("contributors") or [])
+                    if isinstance(contributor, dict)
+                }
+            )
         ]

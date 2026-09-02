@@ -919,6 +919,35 @@ async def test_claimed_player_can_reject_payment_by_index_in_private(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_economy_proposals_preferred_and_stable_sequence_resolves_team_share(tmp_path):
+    store = QQSessionStore(tmp_path / "sessions.json")
+    sender = FakeSender()
+    api = FakeAPI()
+    api.detail_payload = {
+        "gm_uid": "gm-1",
+        "economy_proposals": [{
+            "id": "team-1", "sequence": 12, "kind": "fee",
+            "approval_policy": "all_contributors", "amount": 30,
+            "contributors": [{"uid": "player-1", "amount": 10}, {"uid": "gm-1", "amount": 20}],
+            "status": "pending", "reason": "船费",
+        }],
+    }
+    adapter = QQTRPGAdapter(api, store, sender)
+    await adapter.handle_payload(group_message("m1", "42", "绑定 web|game|bot bind-ok"))
+    await adapter.handle_payload(group_message("m2", "43", "加入 艾琳"))
+
+    await adapter.handle_payload(group_message("m3", "43", "支付"))
+    await adapter.handle_payload({
+        "post_type": "message", "message_type": "private", "message_id": "m4",
+        "self_id": "999", "user_id": "43",
+        "message": [{"type": "text", "data": {"text": "确认支付 12"}}],
+    })
+
+    assert any("船费" in text for _target, text in sender.messages)
+    assert api.payment_resolutions[-1] == ("web|game|bot", "player-1", "team-1", True)
+
+
+@pytest.mark.asyncio
 async def test_new_character_command_renders_creation_checklist(tmp_path):
     store = QQSessionStore(tmp_path / "sessions.json")
     sender = FakeSender()
