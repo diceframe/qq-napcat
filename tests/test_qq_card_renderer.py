@@ -1,21 +1,24 @@
-from pathlib import Path
-
 import pytest
 from PIL import Image, ImageDraw, ImageFont
 
 from src.bots.bridge_core import card_renderer
 from src.bots.bridge_core.card_renderer import (
-    _cjk_font_candidates,
     _fit_by_pixel,
     _load_font,
     _text_width,
     _wrap_by_pixel,
 )
 
-CJK_FONT_AVAILABLE = any(Path(path).exists() for path in _cjk_font_candidates())
+
+def _has_usable_cjk_font() -> bool:
+    try:
+        _load_font(21)
+        return True
+    except RuntimeError:
+        return False
 
 
-@pytest.mark.skipif(not CJK_FONT_AVAILABLE, reason="no CJK font installed on this host")
+@pytest.mark.skipif(not _has_usable_cjk_font(), reason="no usable CJK font installed on this host")
 def test_wrapping_accounts_for_first_line_indent():
     font = _load_font(21)
     image = Image.new("RGB", (10, 10))
