@@ -1,9 +1,24 @@
-from PIL import Image, ImageDraw
+import pytest
+from PIL import Image, ImageDraw, ImageFont
 
 from src.bots.bridge_core import card_renderer
-from src.bots.bridge_core.card_renderer import _fit_by_pixel, _load_font, _text_width, _wrap_by_pixel
+from src.bots.bridge_core.card_renderer import (
+    _fit_by_pixel,
+    _load_font,
+    _text_width,
+    _wrap_by_pixel,
+)
 
 
+def _has_usable_cjk_font() -> bool:
+    try:
+        _load_font(21)
+        return True
+    except RuntimeError:
+        return False
+
+
+@pytest.mark.skipif(not _has_usable_cjk_font(), reason="no usable CJK font installed on this host")
 def test_wrapping_accounts_for_first_line_indent():
     font = _load_font(21)
     image = Image.new("RGB", (10, 10))
@@ -20,9 +35,8 @@ def test_wrapping_accounts_for_first_line_indent():
         assert _text_width(draw, line, font) <= content_width
 
 
-def test_fit_by_pixel_adds_ellipsis_within_width(monkeypatch):
-    monkeypatch.setattr(card_renderer, "_font_paths", lambda: [])
-    font = _load_font(19)
+def test_fit_by_pixel_adds_ellipsis_within_width():
+    font = ImageFont.load_default(size=19)
     image = Image.new("RGB", (10, 10))
     draw = ImageDraw.Draw(image)
 
@@ -30,3 +44,9 @@ def test_fit_by_pixel_adds_ellipsis_within_width(monkeypatch):
 
     assert fitted.endswith("…")
     assert _text_width(draw, fitted, font) <= 120
+
+
+def test_load_font_without_cjk_font_raises(monkeypatch):
+    monkeypatch.setattr(card_renderer, "_cjk_font_candidates", lambda: [])
+    with pytest.raises(RuntimeError, match="No usable CJK font"):
+        _load_font(20)

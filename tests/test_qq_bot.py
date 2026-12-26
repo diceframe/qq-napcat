@@ -29,7 +29,7 @@ class FakeAPI:
         self.map_payload = None
         self.character_updates = []
 
-    async def bind_game(self, game_key, bind_token):
+    async def bind_game(self, game_key, bind_token, *, group_id=""):
         assert bind_token == "bind-ok"
         if self.consume_bind_token and not self._bind_token_valid:
             raise RuntimeError("绑定凭证无效")
@@ -149,8 +149,8 @@ class FakeAPI:
 
 
 class EnglishFakeAPI(FakeAPI):
-    async def bind_game(self, game_key, bind_token):
-        result = await super().bind_game(game_key, bind_token)
+    async def bind_game(self, game_key, bind_token, *, group_id=""):
+        result = await super().bind_game(game_key, bind_token, group_id=group_id)
         result.update({
             "world_name": "The Long Night",
             "language": "en",
@@ -1633,7 +1633,7 @@ async def test_group_action_advancing_sends_single_summary(tmp_path, monkeypatch
     assert ("调查四周", "继续前进") in hint, hint
     assert ("回头", "原地休息") in hint, hint
     # 标记该轮已群发，避免 _poll 再发第二张
-    assert adapter._web_sync_last_round.get("web|game|bot") == 5
+    assert adapter._web_sync_last_round.get("100:web|game|bot") == 5
 
 
 @pytest.mark.asyncio
@@ -1665,7 +1665,7 @@ async def test_action_advance_then_poll_no_duplicate(tmp_path, monkeypatch):
     await adapter._send_action_result("100", "web|game|bot", "player-1", result)
     images = [m for m in sender.messages if m[1].startswith("IMAGE:")]
     assert len(images) == 1, sender.messages
-    assert adapter._web_sync_last_round.get("web|game|bot") == 5
+    assert adapter._web_sync_last_round.get("100:web|game|bot") == 5
 
     # 之后轮询：round 仍是 5（<= last 5），不应再发第二张叙事图
     await adapter._poll_web_notifications()
@@ -1691,14 +1691,14 @@ async def test_poll_skips_new_round_while_group_action_inflight(tmp_path, monkey
         "recap": {"recent_rounds": [{"round": 5, "actions": [], "gm_response": "守卫被你说服，转身离去。", "state_changes": []}]},
     }
     adapter = QQTRPGAdapter(api, store, sender, qq_config())
-    adapter._web_sync_last_round["web|game|bot"] = 4
+    adapter._web_sync_last_round["100:web|game|bot"] = 4
     adapter._group_action_inflight["web|game|bot"] = True
     await adapter._poll_web_notifications()
     images = [m for m in sender.messages if m[1].startswith("IMAGE:")]
     assert images == [], sender.messages
-    assert adapter._web_sync_last_round.get("web|game|bot") == 4  # inflight 跳过时不推 last
+    assert adapter._web_sync_last_round.get("100:web|game|bot") == 4  # inflight 跳过时不推 last
     adapter._group_action_inflight["web|game|bot"] = False
-    adapter._web_sync_last_round["web|game|bot"] = 5  # 行动结束 _send_action_result 已发卡并推 last
+    adapter._web_sync_last_round["100:web|game|bot"] = 5  # 行动结束 _send_action_result 已发卡并推 last
     await adapter._poll_web_notifications()
     images = [m for m in sender.messages if m[1].startswith("IMAGE:")]
     assert images == [], sender.messages
@@ -1984,7 +1984,7 @@ async def test_advance_group_sends_merged_card_and_marks_web_sync(tmp_path, monk
     assert any("状态变动" in ln for ln in lines)
     assert any("HP" in ln for ln in lines)
     # 标记 last_round，web sync 不会重复发这次推进
-    assert adapter._web_sync_last_round.get("web|game|bot") == 3
+    assert adapter._web_sync_last_round.get("100:web|game|bot") == 3
 
 def test_pid_is_alive_verifies_proc_identity(monkeypatch):
     import src.bots.qq.main as main_module
