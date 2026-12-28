@@ -94,14 +94,17 @@ async def _run_with_config(config: QQBotConfig) -> None:
         if sync_coordinator is not None
         else asyncio.create_task(_periodic_web_sync(adapter, config))
     )
+    opening_task = asyncio.create_task(
+        adapter.opening_delivery.run(max(1.0, float(config.web_sync_interval_sec or 5.0))),
+    )
     try:
         await transport.run()
     finally:
         if sync_coordinator is not None:
             await sync_coordinator.stop()
-        for task in (parent_watch_task, card_cleanup_task, web_sync_task):
+        for task in (parent_watch_task, card_cleanup_task, web_sync_task, opening_task):
             task.cancel()
-        for task in (parent_watch_task, card_cleanup_task, web_sync_task):
+        for task in (parent_watch_task, card_cleanup_task, web_sync_task, opening_task):
             with contextlib.suppress(asyncio.CancelledError):
                 await task
         await transport.stop()

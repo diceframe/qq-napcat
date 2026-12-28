@@ -82,6 +82,7 @@ from src.bots.qq.config import QQBotConfig
 from src.bots.qq.delivery import QQDeliveryMixin
 from src.bots.qq.game_commands import QQGameCommandsMixin
 from src.bots.qq.message_utils import invite_target_user_ids, mentions_self, message_text
+from src.bots.qq.opening import QQOpeningDelivery
 from src.bots.qq.web_sync import QQWebSyncMixin
 
 TRPGBotAPI = DiceFrameClient
@@ -187,6 +188,9 @@ class QQTRPGAdapter(QQDeliveryMixin, QQWebSyncMixin, QQCharacterFlowMixin, QQGam
         self._group_action_inflight: dict[str, bool] = {}
         self._sync_coordinator: Any = None
         self._roll_selections = RollSelectionRegistry()
+        self.opening_delivery = QQOpeningDelivery(
+            self.store, self.api, self.sender.send_group_text, self._reply_delay, self.logger,
+        )
 
     async def handle_payload(self, payload: dict[str, Any]) -> None:
         event = parse_inbound_event(payload, fallback_self_id=self.self_id)
@@ -464,7 +468,9 @@ class QQTRPGAdapter(QQDeliveryMixin, QQWebSyncMixin, QQCharacterFlowMixin, QQGam
         text: str,
         segments: list[dict[str, Any]] | None = None,
     ) -> None:
-        bind_match = re.match(r"^(?:绑定|bind)\s+(\S+)\s+(\S+)\s*$", text, re.IGNORECASE)
+        bind_match = re.fullmatch(
+            r"(?:绑定|bind)\s+(\S+)\s+(\S+)(?:\s+(开场|--opening))?\s*", text, re.IGNORECASE,
+        )
         if bind_match:
             result = await self.api.bind_game(bind_match.group(1), bind_match.group(2), group_id=group_id)
             language = bridge_language(result.get("language"))
@@ -479,6 +485,16 @@ class QQTRPGAdapter(QQDeliveryMixin, QQWebSyncMixin, QQCharacterFlowMixin, QQGam
             self._roll_selections.clear_scope(f"group:{group_id}")
             if self._sync_coordinator is not None:
                 self._sync_coordinator.notify_bindings_changed()
+            if bind_match.group(3):
+                group = self.store.group(group_id)
+                try:
+                    self.opening_delivery.request(group_id, result["game_key"], group["binding_version"])
+                except OSError:
+                    self.logger.warning("Could not save QQ opening request: group=%s", group_id, exc_info=True)
+                    await self._send_group_text(group_id, bridge_text(
+                        language, "已绑定对局，但未能保存自动发送开场的设置。",
+                        "The game was bound, but the automatic opening setting could not be saved.",
+                    ))
             link = await self._join_link(result["game_key"])
             if bridge_is_english(language):
                 await self._send_group_card(

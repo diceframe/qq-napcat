@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from types import SimpleNamespace
 
@@ -11,6 +12,7 @@ from src.bots.qq.adapter import QQTRPGAdapter
 from src.bots.bridge_core.card_renderer import BRAND_FOOTER
 from src.bots.qq.main import _watch_parent_process
 from src.bots.qq.store import QQSessionStore
+from src.bots.qq.transport import NapCatTransport, OneBotActionNotDelivered
 
 
 class FakeAPI:
@@ -1290,6 +1292,177 @@ async def test_web_sync_forwards_new_round_actions_and_narration(tmp_path):
     assert len(sender.messages) == 2
     assert sender.messages[0] == ("100", "艾琳：我攻击守卫")
     assert "剑光一闪" in sender.messages[1][1]
+
+
+_OPENING = "雾中传来钟声。"
+_OPENING_DETAIL = {
+    "round_number": 1,
+    "recap": {"recent_rounds": [{
+        "round": 0, "gm_response": _OPENING, "state_changes": ["只发送叙事正文"],
+    }]},
+    "private_log": ["只有主持人能看见"],
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("option", ["", " 开场", " --OPENING"])
+async def test_bind_opens_only_with_opt_in(tmp_path, option):
+    store = QQSessionStore(tmp_path / "sessions.json")
+    sender = FakeSender()
+    api = FakeAPI()
+    api.detail_payload = _OPENING_DETAIL
+    adapter = QQTRPGAdapter(api, store, sender, qq_config())
+    command = "bind" if option.startswith(" --") else "绑定"
+    await adapter.handle_payload(group_message("bind", "42", f"{command} web|game|bot bind-ok{option}"))
+    assert api.binds == [("web|game|bot", "bind-ok")]
+    sender.messages.clear()
+
+    await adapter.opening_delivery.sync()
+    assert sender.messages == ([("100", _OPENING)] if option else [])
+
+
+@pytest.mark.asyncio
+async def test_opening_waits_and_survives_restart_and_rebind(tmp_path):
+    path = tmp_path / "sessions.json"
+    api = FakeAPI()
+    sender = FakeSender()
+    config = qq_config(command_dedup_window_sec=0)
+    adapter = QQTRPGAdapter(api, QQSessionStore(path), sender, config)
+    bind = "绑定 web|game|bot bind-ok 开场"
+    await adapter.handle_payload(group_message("bind", "42", bind))
+    sender.messages.clear()
+    api.detail_payload = {"round_number": 1, "recap": {"recent_rounds": []}}
+    await adapter.opening_delivery.sync()
+    assert sender.messages == []
+
+    store = QQSessionStore(path)
+    await store.load()
+    adapter = QQTRPGAdapter(api, store, sender, config)
+    api.detail_payload = _OPENING_DETAIL
+    await adapter.opening_delivery.sync()
+    await adapter.opening_delivery.sync()
+    assert sender.messages == [("100", _OPENING)]
+
+    store = QQSessionStore(path)
+    await store.load()
+    adapter = QQTRPGAdapter(api, store, sender, config)
+    await adapter.opening_delivery.sync()
+    await store.unbind_group("100")
+    await adapter.handle_payload(group_message("rebind", "42", bind))
+    await adapter.handle_payload(group_message("other", "42", bind, group_id="200"))
+    await adapter.opening_delivery.sync()
+    assert [group for group, text in sender.messages if text == _OPENING] == ["100", "200"]
+
+
+@pytest.mark.asyncio
+async def test_opt_in_does_not_replay_opening_of_advanced_game(tmp_path):
+    api = FakeAPI()
+    api.detail_payload = {**_OPENING_DETAIL, "round_number": 2}
+    sender = FakeSender()
+    adapter = QQTRPGAdapter(api, QQSessionStore(tmp_path / "sessions.json"), sender, qq_config())
+    await adapter.handle_payload(group_message("bind", "42", "绑定 web|game|bot bind-ok 开场"))
+    sender.messages.clear()
+    await adapter.opening_delivery.sync()
+    api.detail_payload = _OPENING_DETAIL
+    await adapter.opening_delivery.sync()
+    assert sender.messages == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("confirmed_failure", [True, False])
+async def test_opening_retries_rejection_but_not_lost_acknowledgement(tmp_path, confirmed_failure):
+    class UnreliableSender(FakeSender):
+        attempts = 0
+
+        async def send_group_text(self, group_id, text):
+            if text == _OPENING:
+                self.attempts += 1
+                if self.attempts == 1:
+                    if confirmed_failure:
+                        NapCatTransport._raise_if_failed("send_group_msg", {"status": "failed", "retcode": 100})
+                    else:
+                        await super().send_group_text(group_id, text)
+                        raise TimeoutError("reply lost")
+            return await super().send_group_text(group_id, text)
+
+    path = tmp_path / "sessions.json"
+    api = FakeAPI()
+    api.detail_payload = _OPENING_DETAIL
+    sender = UnreliableSender()
+    config = qq_config(command_dedup_window_sec=0)
+    adapter = QQTRPGAdapter(api, QQSessionStore(path), sender, config)
+    bind = "绑定 web|game|bot bind-ok 开场"
+    await adapter.handle_payload(group_message("bind", "42", bind))
+    await adapter.opening_delivery.sync()
+
+    store = QQSessionStore(path)
+    await store.load()
+    adapter = QQTRPGAdapter(api, store, sender, config)
+    await adapter.handle_payload(group_message("rebind", "42", bind))
+    await adapter.opening_delivery.sync()
+    await adapter.opening_delivery.sync()
+    assert sender.attempts == (2 if confirmed_failure else 1)
+    assert sender.messages.count(("100", _OPENING)) == 1
+
+
+@pytest.mark.asyncio
+async def test_opening_worker_retries_after_onebot_reconnect(tmp_path):
+    attempted = asyncio.Event()
+    delivered = asyncio.Event()
+
+    class ReconnectingSender(FakeSender):
+        connected = False
+
+        async def send_group_text(self, group_id, text):
+            if text == _OPENING:
+                attempted.set()
+                if not self.connected:
+                    raise OneBotActionNotDelivered("OneBot WebSocket is not connected")
+                delivered.set()
+            return await super().send_group_text(group_id, text)
+
+    api = FakeAPI()
+    api.detail_payload = _OPENING_DETAIL
+    sender = ReconnectingSender()
+    adapter = QQTRPGAdapter(api, QQSessionStore(tmp_path / "sessions.json"), sender, qq_config())
+    worker = asyncio.create_task(adapter.opening_delivery.run(0.01))
+    try:
+        await adapter.handle_payload(group_message("bind", "42", "绑定 web|game|bot bind-ok 开场"))
+        await asyncio.wait_for(attempted.wait(), timeout=1)
+        assert not delivered.is_set()
+        sender.connected = True
+        await asyncio.wait_for(delivered.wait(), timeout=1)
+        await adapter.opening_delivery.sync()
+        assert sender.messages.count(("100", _OPENING)) == 1
+    finally:
+        worker.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await worker
+
+
+@pytest.mark.asyncio
+async def test_opening_ignores_old_projection_during_rebind(tmp_path):
+    entered = asyncio.Event()
+    resume = asyncio.Event()
+
+    class DelayedAPI(FakeAPI):
+        async def game_detail(self, game_key, actor):
+            entered.set()
+            await resume.wait()
+            return await super().game_detail(game_key, actor)
+
+    api = DelayedAPI()
+    api.detail_payload = _OPENING_DETAIL
+    sender = FakeSender()
+    adapter = QQTRPGAdapter(api, QQSessionStore(tmp_path / "sessions.json"), sender, qq_config())
+    await adapter.handle_payload(group_message("bind", "42", "绑定 web|game|bot bind-ok 开场"))
+    sync = asyncio.create_task(adapter.opening_delivery.sync())
+    await entered.wait()
+    await adapter.handle_payload(group_message("rebind", "42", "绑定 web|other|bot bind-ok"))
+    resume.set()
+    await sync
+    await adapter.opening_delivery.sync()
+    assert ("100", _OPENING) not in sender.messages
 
 
 @pytest.mark.asyncio
