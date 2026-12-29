@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import csv
 import logging
 import os
 import signal
@@ -241,6 +242,37 @@ def _read_lock_pid(path) -> int:
         return 0
 
 
+def _windows_pid_exists(pid: int) -> bool | None:
+    """Use a waitable process handle; None means the native query was inconclusive."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    open_process = kernel32.OpenProcess
+    open_process.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    open_process.restype = wintypes.HANDLE
+    wait_for_object = kernel32.WaitForSingleObject
+    wait_for_object.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    wait_for_object.restype = wintypes.DWORD
+    close_handle = kernel32.CloseHandle
+    close_handle.argtypes = (wintypes.HANDLE,)
+    close_handle.restype = wintypes.BOOL
+
+    handle = open_process(0x00100000, False, pid)  # SYNCHRONIZE
+    if not handle:
+        # ERROR_INVALID_PARAMETER for a PID that no longer exists; denied access is inconclusive.
+        return False if ctypes.get_last_error() == 87 else None
+    try:
+        result = wait_for_object(handle, 0)
+        if result == 0x00000102:  # WAIT_TIMEOUT: process has not exited
+            return True
+        if result == 0:  # WAIT_OBJECT_0: process has exited
+            return False
+        return None
+    finally:
+        close_handle(handle)
+
+
 def _pid_exists(pid: int) -> bool:
     """纯存活检测：只判断 PID 是否在运行，不校验进程身份。
 
@@ -252,15 +284,23 @@ def _pid_exists(pid: int) -> bool:
         return False
     if os.name == "nt":
         try:
+            alive = _windows_pid_exists(pid)
+        except OSError:
+            alive = None
+        if alive is not None:
+            return alive
+        try:
             output = subprocess.check_output(
-                ["tasklist", "/FI", f"PID eq {pid}", "/NH"],
+                ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
                 text=True,
+                errors="replace",
                 stderr=subprocess.DEVNULL,
                 timeout=2,
             )
-            return str(pid) in output
-        except Exception:
-            return False
+        except (OSError, subprocess.SubprocessError):
+            # A failed probe is not evidence that the host exited.
+            return True
+        return any(len(row) >= 2 and row[1].strip() == str(pid) for row in csv.reader(output.splitlines()))
     try:
         state = _linux_proc_state(pid)
     except PermissionError:

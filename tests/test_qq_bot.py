@@ -3,6 +3,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import os
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -10,9 +13,47 @@ import pytest
 from src.bots.bridge_core.errors import DiceFrameHTTPError
 from src.bots.qq.adapter import QQTRPGAdapter
 from src.bots.bridge_core.card_renderer import BRAND_FOOTER
+from src.bots.qq import main as qq_main
 from src.bots.qq.main import _watch_parent_process
 from src.bots.qq.store import QQSessionStore
 from src.bots.qq.transport import NapCatTransport, OneBotActionNotDelivered
+
+
+@pytest.mark.skipif(os.name != "nt", reason="uses the Windows process API")
+def test_windows_native_pid_probe_for_live_and_exited_process():
+    with subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE) as child:
+        assert qq_main._windows_pid_exists(child.pid) is True
+        child.communicate(timeout=5)
+        assert qq_main._windows_pid_exists(child.pid) is False
+
+
+@pytest.mark.parametrize("alive", [True, False])
+def test_windows_pid_probe_skips_tasklist_when_native_result_is_known(monkeypatch, alive):
+    monkeypatch.setattr(qq_main, "os", SimpleNamespace(name="nt", getpid=lambda: 1))
+    monkeypatch.setattr(qq_main, "_windows_pid_exists", lambda pid: alive)
+    monkeypatch.setattr(subprocess, "check_output", lambda *a, **k: pytest.fail("unexpected tasklist"))
+    assert qq_main._pid_exists(1234) is alive
+
+
+@pytest.mark.parametrize(
+    ("output", "alive"),
+    [('"host.exe","1234"', True), ('"host.exe","91234"', False), ("INFO: No tasks", False)],
+)
+def test_windows_pid_probe_matches_exact_tasklist_pid(monkeypatch, output, alive):
+    monkeypatch.setattr(qq_main, "os", SimpleNamespace(name="nt", getpid=lambda: 1))
+    monkeypatch.setattr(qq_main, "_windows_pid_exists", lambda pid: None)
+    monkeypatch.setattr(subprocess, "check_output", lambda *a, **k: output)
+    assert qq_main._pid_exists(1234) is alive
+
+
+def test_windows_pid_probe_treats_tasklist_timeout_as_inconclusive(monkeypatch):
+    def fail(*args, **kwargs):
+        raise subprocess.TimeoutExpired("tasklist", 2)
+
+    monkeypatch.setattr(qq_main, "os", SimpleNamespace(name="nt", getpid=lambda: 1))
+    monkeypatch.setattr(qq_main, "_windows_pid_exists", lambda pid: None)
+    monkeypatch.setattr(subprocess, "check_output", fail)
+    assert qq_main._pid_exists(1234) is True
 
 
 class FakeAPI:
