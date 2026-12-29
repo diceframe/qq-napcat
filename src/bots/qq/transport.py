@@ -14,6 +14,10 @@ from src.bots.qq.config import QQBotConfig
 class OneBotActionNotDelivered(RuntimeError):
     """The action was rejected or could not be sent."""
 
+    def __init__(self, message: str, *, rejected: bool = False) -> None:
+        super().__init__(message)
+        self.rejected = rejected
+
 
 class NapCatTransport(OneBotTransport):
     """兼容既有 ``NapCatTransport(QQBotConfig, on_payload)`` 契约的通用 OneBot v11/v12 驱动。"""
@@ -45,6 +49,7 @@ class NapCatTransport(OneBotTransport):
         try:
             OneBotTransport._raise_if_failed(action, payload)
         except RuntimeError as exc:
-            if payload.get("status") == "async":
+            status = str(payload.get("status") or "").strip().lower() if isinstance(payload, dict) else ""
+            if status == "async":
                 raise
-            raise OneBotActionNotDelivered(str(exc)) from exc
+            raise OneBotActionNotDelivered(str(exc), rejected=True) from exc

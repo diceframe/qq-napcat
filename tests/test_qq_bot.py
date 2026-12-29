@@ -1466,6 +1466,114 @@ async def test_opening_ignores_old_projection_during_rebind(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_opening_waits_for_bind_confirmation_before_sending(tmp_path):
+    delivered = asyncio.Event()
+    join_link_entered = asyncio.Event()
+    release_join_link = asyncio.Event()
+
+    class SlowLinkSender(FakeSender):
+        async def send_group_text(self, group_id, text):
+            result = await super().send_group_text(group_id, text)
+            if text == _OPENING:
+                delivered.set()
+            return result
+
+    api = FakeAPI()
+    api.detail_payload = _OPENING_DETAIL
+    sender = SlowLinkSender()
+    adapter = QQTRPGAdapter(api, QQSessionStore(tmp_path / "sessions.json"), sender, qq_config())
+
+    async def slow_join_link(_game_key: str) -> str:
+        join_link_entered.set()
+        await release_join_link.wait()
+        return ""
+
+    adapter._join_link = slow_join_link
+    worker = asyncio.create_task(adapter.opening_delivery.run(0.005))
+    try:
+        bind_task = asyncio.create_task(
+            adapter.handle_payload(group_message("bind", "42", "绑定 web|game|bot bind-ok 开场")),
+        )
+        await asyncio.wait_for(join_link_entered.wait(), timeout=1)
+        await asyncio.sleep(0.03)
+        assert not delivered.is_set()
+        assert sender.messages == []
+
+        release_join_link.set()
+        await bind_task
+        await asyncio.wait_for(delivered.wait(), timeout=1)
+        assert len(sender.messages) >= 2
+        assert sender.messages[-1] == ("100", _OPENING)
+        assert "已绑定" in sender.messages[0][1]
+    finally:
+        worker.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await worker
+
+
+@pytest.mark.asyncio
+async def test_opening_backs_off_and_stops_after_repeated_onebot_rejections(tmp_path):
+    now = [100.0]
+
+    class RejectingSender(FakeSender):
+        attempts = 0
+
+        async def send_group_text(self, group_id, text):
+            if text == _OPENING:
+                self.attempts += 1
+                NapCatTransport._raise_if_failed("send_group_msg", {"status": "failed", "retcode": 1200})
+            return await super().send_group_text(group_id, text)
+
+    api = FakeAPI()
+    api.detail_payload = _OPENING_DETAIL
+    sender = RejectingSender()
+    adapter = QQTRPGAdapter(api, QQSessionStore(tmp_path / "sessions.json"), sender, qq_config())
+    adapter.opening_delivery._monotonic = lambda: now[0]
+    await adapter.handle_payload(group_message("bind", "42", "绑定 web|game|bot bind-ok 开场"))
+
+    # Attempt 1 fails and schedules 5s backoff.
+    await adapter.opening_delivery.sync()
+    assert sender.attempts == 1
+    now[0] += 4.0
+    await adapter.opening_delivery.sync()
+    assert sender.attempts == 1
+
+    # Attempt 2 runs after 5s backoff and schedules 10s backoff.
+    now[0] += 2.0
+    await adapter.opening_delivery.sync()
+    assert sender.attempts == 2
+    now[0] += 9.0
+    await adapter.opening_delivery.sync()
+    assert sender.attempts == 2
+
+    # Attempt 3 hits the rejection cap and gives up instead of retrying forever.
+    now[0] += 2.0
+    await adapter.opening_delivery.sync()
+    assert sender.attempts == 3
+    now[0] += 120.0
+    await adapter.opening_delivery.sync()
+    assert sender.attempts == 3
+
+
+@pytest.mark.asyncio
+async def test_opening_corrupted_history_fails_closed_on_bind(tmp_path):
+    path = tmp_path / "sessions.json"
+    history_path = path.with_suffix(path.suffix + ".openings.json")
+    history_path.write_text("{corrupt", encoding="utf-8")
+
+    api = FakeAPI()
+    api.detail_payload = _OPENING_DETAIL
+    sender = FakeSender()
+    adapter = QQTRPGAdapter(api, QQSessionStore(path), sender, qq_config())
+    await adapter.handle_payload(group_message("bind", "42", "绑定 web|game|bot bind-ok 开场"))
+    await adapter.opening_delivery.sync()
+
+    assert history_path.read_text(encoding="utf-8") == "{corrupt"
+    assert ("100", _OPENING) not in sender.messages
+    assert any("未能保存自动发送开场的设置" in text for _, text in sender.messages)
+
+
+@pytest.mark.asyncio
 async def test_web_sync_unbinds_deleted_game_after_repeated_not_found(tmp_path):
     class MissingGameAPI(FakeAPI):
         async def game_detail(self, game_key, actor):
