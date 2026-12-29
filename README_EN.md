@@ -27,6 +27,8 @@ This is DiceFrame's QQ group chat adapter plugin, built on a universal **OneBot 
 1. Open your game's **Invite / Multiplayer** dialog and copy the one-time Bot bind command (`bind <game_key> <one-time-code>`).
 2. Send `@Bot bind <game_key> <one-time-code>` in the target QQ group.
 
+Append `--opening` to the bind command to opt in to posting the public opening. The bot waits for the narration until the end of round one and retries confirmed delivery failures. The delivery record survives restarts, reconnects, and rebinding the same group and game. If the send acknowledgement is lost, players can use `@Bot recap` to check the public story.
+
 ### Step 4: Claim a Character & Play
 
 - Claim a character with `@Bot join CharacterName` (automatically switches unclaimed/AI seats to human control), or draft one via `@Bot create character` / `@Bot AI character`.

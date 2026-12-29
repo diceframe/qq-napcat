@@ -82,6 +82,7 @@ from src.bots.qq.config import QQBotConfig
 from src.bots.qq.delivery import QQDeliveryMixin
 from src.bots.qq.game_commands import QQGameCommandsMixin
 from src.bots.qq.message_utils import invite_target_user_ids, mentions_self, message_text
+from src.bots.qq.opening import QQOpeningDelivery
 from src.bots.qq.web_sync import QQWebSyncMixin
 
 TRPGBotAPI = DiceFrameClient
@@ -187,6 +188,11 @@ class QQTRPGAdapter(QQDeliveryMixin, QQWebSyncMixin, QQCharacterFlowMixin, QQGam
         self._group_action_inflight: dict[str, bool] = {}
         self._sync_coordinator: Any = None
         self._roll_selections = RollSelectionRegistry()
+        # Send directly via the transport so QQOpeningDelivery can reserve the
+        # "sending" record after reply_delay and inspect the raw OneBot receipt.
+        self.opening_delivery = QQOpeningDelivery(
+            self.store, self.api, self.sender.send_group_text, self._reply_delay, self.logger,
+        )
 
     async def handle_payload(self, payload: dict[str, Any]) -> None:
         event = parse_inbound_event(payload, fallback_self_id=self.self_id)
@@ -464,7 +470,9 @@ class QQTRPGAdapter(QQDeliveryMixin, QQWebSyncMixin, QQCharacterFlowMixin, QQGam
         text: str,
         segments: list[dict[str, Any]] | None = None,
     ) -> None:
-        bind_match = re.match(r"^(?:绑定|bind)\s+(\S+)\s+(\S+)\s*$", text, re.IGNORECASE)
+        bind_match = re.fullmatch(
+            r"(?:绑定|bind)\s+(\S+)\s+(\S+)(?:\s+(开场|--opening))?\s*", text, re.IGNORECASE,
+        )
         if bind_match:
             result = await self.api.bind_game(bind_match.group(1), bind_match.group(2), group_id=group_id)
             language = bridge_language(result.get("language"))
@@ -479,37 +487,61 @@ class QQTRPGAdapter(QQDeliveryMixin, QQWebSyncMixin, QQCharacterFlowMixin, QQGam
             self._roll_selections.clear_scope(f"group:{group_id}")
             if self._sync_coordinator is not None:
                 self._sync_coordinator.notify_bindings_changed()
-            link = await self._join_link(result["game_key"])
-            if bridge_is_english(language):
-                await self._send_group_card(
-                    group_id,
-                    title="DiceFrame connected",
-                    subtitle=str(result.get("world_name") or result["game_key"]),
-                    lines=[
-                        "GM identity confirmed.",
-                        "Next: players send “@me join Character Name”.",
-                        f"Available: {self._roster_names({'roster': result.get('players', [])}, language)}",
-                        "Start playing: @me I inspect the area.",
-                        "Common: @me ask <question> / status / recap / map / help",
-                    ],
-                    fallback=self._bind_success_text(result, language=language),
-                    link_text=self._link_text("Web page", link, language),
-                )
-                return
-            await self._send_group_card(
-                group_id,
-                title="DiceFrame 已绑定",
-                subtitle=str(result.get("world_name") or result["game_key"]),
-                lines=[
-                    "GM 身份已确认。",
-                    "下一步：玩家发送“@我 加入 角色名”。",
-                    f"可认领：{self._roster_names({'roster': result.get('players', [])})}",
-                    "开始玩：@我 我调查四周。",
-                    "常用：@我 询问 <问题> / @我 状态 / @我 前情 / @我 地图 / @我 帮助",
-                ],
-                fallback=self._bind_success_text(result),
-                link_text=self._link_text("网页入口", link),
-            )
+            opening_binding: tuple[str, str, str] | None = None
+            opening_save_failed = False
+            if bind_match.group(3):
+                group = self.store.group(group_id)
+                binding_version = group["binding_version"]
+                try:
+                    # Persist the opt-in now, but hold delivery until the bind
+                    # confirmation card finishes so the opening arrives second.
+                    self.opening_delivery.request(
+                        group_id, result["game_key"], binding_version, wake=False,
+                    )
+                    opening_binding = (group_id, result["game_key"], binding_version)
+                except OSError:
+                    opening_save_failed = True
+                    self.logger.warning("Could not save QQ opening request: group=%s", group_id, exc_info=True)
+            try:
+                link = await self._join_link(result["game_key"])
+                if bridge_is_english(language):
+                    await self._send_group_card(
+                        group_id,
+                        title="DiceFrame connected",
+                        subtitle=str(result.get("world_name") or result["game_key"]),
+                        lines=[
+                            "GM identity confirmed.",
+                            "Next: players send “@me join Character Name”.",
+                            f"Available: {self._roster_names({'roster': result.get('players', [])}, language)}",
+                            "Start playing: @me I inspect the area.",
+                            "Common: @me ask <question> / status / recap / map / help",
+                        ],
+                        fallback=self._bind_success_text(result, language=language),
+                        link_text=self._link_text("Web page", link, language),
+                    )
+                else:
+                    await self._send_group_card(
+                        group_id,
+                        title="DiceFrame 已绑定",
+                        subtitle=str(result.get("world_name") or result["game_key"]),
+                        lines=[
+                            "GM 身份已确认。",
+                            "下一步：玩家发送“@我 加入 角色名”。",
+                            f"可认领：{self._roster_names({'roster': result.get('players', [])})}",
+                            "开始玩：@我 我调查四周。",
+                            "常用：@我 询问 <问题> / @我 状态 / @我 前情 / @我 地图 / @我 帮助",
+                        ],
+                        fallback=self._bind_success_text(result),
+                        link_text=self._link_text("网页入口", link),
+                    )
+                if opening_save_failed:
+                    await self._send_group_text(group_id, bridge_text(
+                        language, "已绑定对局，但未能保存自动发送开场的设置。",
+                        "The game was bound, but the automatic opening setting could not be saved.",
+                    ))
+            finally:
+                if opening_binding is not None:
+                    self.opening_delivery.release_and_wake(*opening_binding)
             return
 
         group = self.store.group(group_id)
