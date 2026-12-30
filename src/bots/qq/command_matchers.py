@@ -22,3 +22,4 @@ from src.bots.bridge_core.commands import (
     payment_decision,
     payment_index,
 )
+from src.bots.qq._core_compat import is_roster, parse_avatar_command, suggest_commands
