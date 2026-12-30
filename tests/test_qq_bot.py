@@ -1778,6 +1778,7 @@ async def test_group_status_does_not_send_web_entry_link(tmp_path, monkeypatch):
 @pytest.mark.asyncio
 async def test_group_status_shows_attributes_skills_quests(tmp_path, monkeypatch):
     captured = {}
+    sheet_captured = {}
 
     def fake_render(out_dir, **kwargs):
         captured.update(kwargs)
@@ -1785,7 +1786,14 @@ async def test_group_status_shows_attributes_skills_quests(tmp_path, monkeypatch
         path.write_bytes(b"png")
         return path
 
+    def fake_sheet_render(out_dir, model, **kwargs):
+        sheet_captured.update(model)
+        path = tmp_path / "sheet_full.png"
+        path.write_bytes(b"png")
+        return path
+
     monkeypatch.setattr("src.bots.qq.adapter.render_card_png", fake_render)
+    monkeypatch.setattr("src.bots.qq.delivery.render_sheet_overview_png", fake_sheet_render)
     api = FakeAPI()
     api.character_players = [{
         "user_id": "42",
@@ -1807,11 +1815,18 @@ async def test_group_status_shows_attributes_skills_quests(tmp_path, monkeypatch
 
     await adapter._send_status("100", "42", "web|game|bot", "42")
 
-    lines = captured.get("lines", [])
-    assert any("力量 (STR) 10" in ln for ln in lines), lines
-    assert any("御剑术 45" in ln for ln in lines), lines
-    assert any("[进行] 寻找玉简" in ln for ln in lines), lines
-    assert any("[完成] 旧案了结" in ln for ln in lines), lines
+    if sheet_captured:
+        assert any(a["label"] == "力量 (STR)" and a["value"] == "10" for a in sheet_captured["attributes"])
+        assert any(s["label"] == "御剑术" and s["value"] == "45" for s in sheet_captured["skills"])
+        flat_groups = [item for _, items, *_ in sheet_captured["groups"] for item in items]
+        assert any("[进行] 寻找玉简" in ln for ln in flat_groups), flat_groups
+        assert any("[完成] 旧案了结" in ln for ln in flat_groups), flat_groups
+    else:
+        lines = captured.get("lines", [])
+        assert any("力量 (STR) 10" in ln for ln in lines), lines
+        assert any("御剑术 45" in ln for ln in lines), lines
+        assert any("[进行] 寻找玉简" in ln for ln in lines), lines
+        assert any("[完成] 旧案了结" in ln for ln in lines), lines
 
 
 @pytest.mark.asyncio
